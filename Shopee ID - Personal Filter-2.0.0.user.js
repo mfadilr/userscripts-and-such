@@ -361,6 +361,35 @@
     #sf-root * {
       box-sizing: border-box;
     }
+	
+	/* Collapsed floating panel */
+	#sf-root.sf-collapsed {
+	  width: auto;
+	  min-width: 0;
+	  padding: 8px 10px;
+	}
+
+	/* Hide everything except the header */
+	#sf-root.sf-collapsed > :not(.sf-bar) {
+	  display: none !important;
+	}
+
+	/* Hide the Manage button when collapsed */
+	#sf-root.sf-collapsed > .sf-bar > button:not(.sf-collapse-button) {
+	  display: none !important;
+	}
+
+	/* Collapse / expand button */
+	#sf-root .sf-collapse-button {
+	  min-width: 28px;
+	  padding: 4px 7px;
+	  font-size: 11px;
+	  text-align: center;
+	}
+
+	#sf-root.sf-collapsed .sf-heading {
+	  margin-right: 8px;
+	}
 
     #sf-root .sf-bar {
       display: flex;
@@ -484,7 +513,38 @@
     setText(toggle, details.hidden ? 'Manage' : 'Close');
   });
 
-  bar.append(heading, toggle);
+	// Collapsible panel
+	const COLLAPSE_KEY = 'sellerFilter.collapsed.v2';
+
+	let collapsed = GM_getValue(COLLAPSE_KEY, false);
+
+	const collapseButton = button('▼', () => {
+	  setCollapsed(!collapsed);
+	});
+
+	collapseButton.classList.add('sf-collapse-button');
+
+	function setCollapsed(value) {
+	  collapsed = Boolean(value);
+
+	  root.classList.toggle('sf-collapsed', collapsed);
+
+	  setText(collapseButton, collapsed ? '▲' : '▼');
+
+	  collapseButton.title = collapsed
+		? 'Expand panel'
+		: 'Minimise panel';
+
+	  collapseButton.setAttribute(
+		'aria-expanded', String(!collapsed)
+	  );
+
+	  GM_setValue(COLLAPSE_KEY, collapsed);
+	}
+
+	bar.append(heading, toggle, collapseButton);
+
+	setCollapsed(collapsed);
 
   function createModeSelector(type) {
     const select = el('select');
@@ -651,8 +711,10 @@
     editorBar
   );
 
-  function openEditor(type, id = null, name = '') {
-    editing = { type, id };
+	function openEditor(type, id = null, name = '') {
+	  setCollapsed(false);
+
+	  editing = { type, id };
 
     const entry = id ? getEntry(type, id) : null;
 
