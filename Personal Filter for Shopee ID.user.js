@@ -1,6 +1,6 @@
 
  // ==UserScript==
- // @name         Personal Filter for Shopee
+ // @name         Personal Filter for Shopee ID
  // @namespace    local.shopee.seller.filter
  // @version      2.1.0
  // @description  Mark or hide products, sellers and excessive advertised discounts.
@@ -634,7 +634,7 @@
   const bar = el('div', 'sf-bar');
 
   const heading = el(
-    'span', 'sf-heading', 'Shopee Personal Filter'
+    'span', 'sf-heading', 'Personal Filter for Shopee ID'
   );
 
   const toggle = button('Manage', () => {
