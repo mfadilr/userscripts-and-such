@@ -1,6 +1,6 @@
 
  // ==UserScript==
- // @name         Shopee ID - Personal Filter
+ // @name         Personal Filter for Shopee
  // @namespace    local.shopee.seller.filter
  // @version      2.1.0
  // @description  Mark or hide products, sellers and excessive advertised discounts.
