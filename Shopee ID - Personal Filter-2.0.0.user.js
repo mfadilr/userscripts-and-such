@@ -1,17 +1,18 @@
-// ==UserScript==
-// @name         Shopee ID - Personal Filter
-// @namespace    local.shopee.seller.filter
-// @version      2.0.0
-// @description  Mark or hide individual products and sellers with private notes.
-// @match        https://shopee.co.id/*
-// @match        https://www.shopee.co.id/*
-// @run-at       document-idle
-// @noframes
-// @grant        GM_getValue
-// @grant        GM_setValue
-// @grant        GM_addValueChangeListener
-// @grant        GM_addStyle
-// ==/UserScript==
+
+ // ==UserScript==
+ // @name         Shopee ID - Personal Filter
+ // @namespace    local.shopee.seller.filter
+ // @version      2.1.0
+ // @description  Mark or hide products, sellers and excessive advertised discounts.
+ // @match        https://shopee.co.id/*
+ // @match        https://www.shopee.co.id/*
+ // @run-at       document-idle
+ // @noframes
+ // @grant        GM_getValue
+ // @grant        GM_setValue
+ // @grant        GM_addValueChangeListener
+ // @grant        GM_addStyle
+ // ==/UserScript==
 
 (() => {
   'use strict';
@@ -24,14 +25,16 @@
     opacity: 0.4,
     scanDelay: 100,
     sellerColor: '#b42318',
-    productColor: '#b45309'
+    productColor: '#b45309',
+    discountColor: '#6d28d9'
   };
 
   const KEYS = {
     seller: 'sellerFilter.entries.v1',
     product: 'sellerFilter.products.v2',
     sellerMode: 'sellerFilter.mode.v1',
-    productMode: 'sellerFilter.productMode.v2'
+    productMode: 'sellerFilter.productMode.v2',
+    discount: 'sellerFilter.discount.v1'
   };
 
   const CARD = '.shopee-search-item-result__item';
@@ -50,10 +53,41 @@
 
   let sellers = readEntries(KEYS.seller);
   let products = readEntries(KEYS.product);
-
   let sellerMode = readMode(KEYS.sellerMode);
   let productMode = readMode(KEYS.productMode);
 
+  function normalizeLimit(value, max) {
+    if (value === null || value === undefined ||
+        String(value).trim() === '') return null;
+
+    const n = Number(value);
+
+    return Number.isFinite(n) && n >= 0 && n <= max
+      ? n : null;
+  }
+
+  function readDiscountSettings() {
+    const saved = GM_getValue(KEYS.discount, null);
+
+    if (!saved || typeof saved !== 'object') {
+      return {
+        mode: 'mark',
+        percent: 15,
+        rupiah: null
+      };
+    }
+
+    return {
+      mode: MODES.includes(saved.mode)
+        ? saved.mode : 'mark',
+      percent: normalizeLimit(saved.percent, 100),
+      rupiah: normalizeLimit(
+        saved.rupiah, Number.MAX_SAFE_INTEGER
+      )
+    };
+  }
+
+  let discountSettings = readDiscountSettings();
   let editing = null;
   let timer = null;
   let lastURL = location.href;
@@ -108,7 +142,6 @@
       }
 
       return null;
-
     } catch {
       return null;
     }
@@ -133,7 +166,6 @@
   }
 
   function getCardIDs(card) {
-    // Prefer the main product URL.
     for (const a of card.querySelectorAll('a[href]')) {
       const href = a.getAttribute('href');
 
@@ -144,11 +176,11 @@
       if (ids?.key) return ids;
     }
 
-    // Fallback to Produk Serupa.
     for (const a of card.querySelectorAll(
       'a[href*="find_similar_products"]'
     )) {
       const ids = parseURL(a.getAttribute('href'));
+
       if (ids?.key) return ids;
     }
 
@@ -167,6 +199,82 @@
 
     return card.querySelector('img[alt]')?.alt || '';
   }
+
+  // ==========================================
+  // DISCOUNT DETECTION
+  // ==========================================
+
+  function parseRupiah(text) {
+    // Accept Indonesian rupiah prices.
+    // Reject price ranges and voucher text.
+
+    const m = text.trim().match(
+      /^Rp\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:,00)?$/i
+    );
+
+    if (!m) return null;
+
+    const n = Number(m[1].replace(/\./g, ''));
+
+    return Number.isSafeInteger(n) ? n : null;
+  }
+
+  function getCardDiscount(card) {
+    // Inspect crossed-out original prices.
+
+    for (const oldNode of card.querySelectorAll('.line-through')) {
+      const original = parseRupiah(oldNode.textContent);
+
+      if (original === null || original <= 0) continue;
+
+      const row = Array.from(oldNode.parentElement.children);
+
+      const currentNode = row.find(n =>
+        n !== oldNode &&
+        n.classList.contains('text-shopee-primary') &&
+        parseRupiah(n.textContent) !== null
+      );
+
+      if (!currentNode) continue;
+
+      const current = parseRupiah(currentNode.textContent);
+
+      if (current >= original) continue;
+
+      const amount = original - current;
+
+      // Use the advertised percentage when available.
+      const badge = row.map(n =>
+        n.textContent.trim().match(/^[-−]\s*(\d{1,3})\s*%$/)
+      ).find(m => m && Number(m[1]) <= 100);
+
+      const percent = badge
+        ? Number(badge[1])
+        : amount / original * 100;
+
+      return {
+        percent,
+        amount,
+        original,
+        current
+      };
+    }
+
+    return null;
+  }
+
+  function discountExceeds(d) {
+    if (!d) return false;
+
+    const { percent, rupiah } = discountSettings;
+
+    return (
+      (percent !== null && d.percent > percent) ||
+      (rupiah !== null && d.amount > rupiah)
+    );
+  }
+
+  const rupiahText = n => 'Rp' + n.toLocaleString('id-ID');
 
   // ==========================================
   // HELPER FUNCTIONS
@@ -202,7 +310,9 @@
 
   function field(label, input) {
     const wrapper = el('label', 'sf-field');
+
     wrapper.append(el('span', '', label), input);
+
     return wrapper;
   }
 
@@ -216,8 +326,7 @@
     const db = getDatabase(type);
 
     return Object.prototype.hasOwnProperty.call(db, id)
-      ? db[id]
-      : null;
+      ? db[id] : null;
   }
 
   function reloadDatabases() {
@@ -252,8 +361,15 @@
       border-radius: 6px;
     }
 
+    .sf-marked-discount:not(.sf-marked-seller):not(.sf-marked-product) {
+      outline: 2px solid ${CONFIG.discountColor} !important;
+      outline-offset: -2px;
+      border-radius: 6px;
+    }
+
     .sf-marked-seller > :not(.sf-card-control),
-    .sf-marked-product > :not(.sf-card-control) {
+    .sf-marked-product > :not(.sf-card-control),
+    .sf-marked-discount > :not(.sf-card-control) {
       opacity: ${CONFIG.opacity} !important;
       transition: opacity 0.15s ease;
     }
@@ -336,6 +452,12 @@
       border-color: #efc78e;
     }
 
+    .sf-discount-note {
+      background: #f3e8ff;
+      color: #581c87;
+      border-color: #c4b5fd;
+    }
+
     .sf-note[hidden],
     #sf-root [hidden] {
       display: none !important;
@@ -361,35 +483,31 @@
     #sf-root * {
       box-sizing: border-box;
     }
-	
-	/* Collapsed floating panel */
-	#sf-root.sf-collapsed {
-	  width: auto;
-	  min-width: 0;
-	  padding: 8px 10px;
-	}
 
-	/* Hide everything except the header */
-	#sf-root.sf-collapsed > :not(.sf-bar) {
-	  display: none !important;
-	}
+    #sf-root.sf-collapsed {
+      width: auto;
+      min-width: 0;
+      padding: 8px 10px;
+    }
 
-	/* Hide the Manage button when collapsed */
-	#sf-root.sf-collapsed > .sf-bar > button:not(.sf-collapse-button) {
-	  display: none !important;
-	}
+    #sf-root.sf-collapsed > :not(.sf-bar) {
+      display: none !important;
+    }
 
-	/* Collapse / expand button */
-	#sf-root .sf-collapse-button {
-	  min-width: 28px;
-	  padding: 4px 7px;
-	  font-size: 11px;
-	  text-align: center;
-	}
+    #sf-root.sf-collapsed > .sf-bar > button:not(.sf-collapse-button) {
+      display: none !important;
+    }
 
-	#sf-root.sf-collapsed .sf-heading {
-	  margin-right: 8px;
-	}
+    #sf-root .sf-collapse-button {
+      min-width: 28px;
+      padding: 4px 7px;
+      font-size: 11px;
+      text-align: center;
+    }
+
+    #sf-root.sf-collapsed .sf-heading {
+      margin-right: 8px;
+    }
 
     #sf-root .sf-bar {
       display: flex;
@@ -448,6 +566,16 @@
       font-weight: 600;
     }
 
+    #sf-root .sf-discount-limits {
+      display: flex;
+      gap: 8px;
+    }
+
+    #sf-root .sf-discount-limits > label {
+      flex: 1;
+      min-width: 0;
+    }
+
     #sf-root .sf-details {
       margin-top: 8px;
       border-top: 1px solid #e2e8f0;
@@ -504,47 +632,52 @@
   root.id = 'sf-root';
 
   const bar = el('div', 'sf-bar');
+
   const heading = el(
     'span', 'sf-heading', 'Shopee Personal Filter'
   );
 
   const toggle = button('Manage', () => {
     details.hidden = !details.hidden;
+
     setText(toggle, details.hidden ? 'Manage' : 'Close');
   });
 
-	// Collapsible panel
-	const COLLAPSE_KEY = 'sellerFilter.collapsed.v2';
+  // Collapsible panel
 
-	let collapsed = GM_getValue(COLLAPSE_KEY, false);
+  const COLLAPSE_KEY = 'sellerFilter.collapsed.v2';
 
-	const collapseButton = button('▼', () => {
-	  setCollapsed(!collapsed);
-	});
+  let collapsed = GM_getValue(COLLAPSE_KEY, false);
 
-	collapseButton.classList.add('sf-collapse-button');
+  const collapseButton = button('▼', () => {
+    setCollapsed(!collapsed);
+  });
 
-	function setCollapsed(value) {
-	  collapsed = Boolean(value);
+  collapseButton.classList.add('sf-collapse-button');
 
-	  root.classList.toggle('sf-collapsed', collapsed);
+  function setCollapsed(value) {
+    collapsed = Boolean(value);
 
-	  setText(collapseButton, collapsed ? '▲' : '▼');
+    root.classList.toggle('sf-collapsed', collapsed);
 
-	  collapseButton.title = collapsed
-		? 'Expand panel'
-		: 'Minimise panel';
+    setText(collapseButton, collapsed ? '▲' : '▼');
 
-	  collapseButton.setAttribute(
-		'aria-expanded', String(!collapsed)
-	  );
+    collapseButton.title = collapsed
+      ? 'Expand panel'
+      : 'Minimise panel';
 
-	  GM_setValue(COLLAPSE_KEY, collapsed);
-	}
+    collapseButton.setAttribute(
+      'aria-expanded', String(!collapsed)
+    );
 
-	bar.append(heading, toggle, collapseButton);
+    GM_setValue(COLLAPSE_KEY, collapsed);
+  }
 
-	setCollapsed(collapsed);
+  bar.append(heading, toggle, collapseButton);
+
+  setCollapsed(collapsed);
+
+  // Seller and product filter controls
 
   function createModeSelector(type) {
     const select = el('select');
@@ -580,14 +713,120 @@
   const productSelect = createModeSelector('product');
 
   const sellerRow = el('div', 'sf-mode-row');
-  sellerRow.append(el('span', '', 'Seller filter'), sellerSelect);
+
+  sellerRow.append(
+    el('span', '', 'Seller filter'),
+    sellerSelect
+  );
 
   const productRow = el('div', 'sf-mode-row');
-  productRow.append(el('span', '', 'Product filter'), productSelect);
+
+  productRow.append(
+    el('span', '', 'Product filter'),
+    productSelect
+  );
+
+  // ==========================================
+  // DISCOUNT FILTER CONTROLS
+  // ==========================================
+
+  const discountSelect = el('select');
+
+  for (const m of MODES) {
+    const option = el(
+      'option', '', m[0].toUpperCase() + m.slice(1)
+    );
+
+    option.value = m;
+    discountSelect.append(option);
+  }
+
+  const discountRow = el('div', 'sf-mode-row');
+
+  discountRow.append(
+    el('span', '', 'Discount filter'),
+    discountSelect
+  );
+
+  const percentInput = el('input');
+
+  percentInput.type = 'number';
+  percentInput.min = '0';
+  percentInput.max = '100';
+  percentInput.step = 'any';
+  percentInput.placeholder = 'No limit';
+
+  const rupiahInput = el('input');
+
+  rupiahInput.type = 'number';
+  rupiahInput.min = '0';
+  rupiahInput.max = String(Number.MAX_SAFE_INTEGER);
+  rupiahInput.step = '1';
+  rupiahInput.placeholder = 'No limit';
+
+  const discountLimits = el('div', 'sf-discount-limits');
+
+  discountLimits.append(
+    field('Max discount (%)', percentInput),
+    field('Max discount (Rp)', rupiahInput)
+  );
+
+  const discountHelp = el(
+    'div',
+    'sf-status',
+    'Exceed either limit to flag. Leave a limit blank to ignore it.'
+  );
+
+  function syncDiscountInputs() {
+    discountSelect.value = discountSettings.mode;
+    percentInput.value = discountSettings.percent ?? '';
+    rupiahInput.value = discountSettings.rupiah ?? '';
+  }
+
+  function saveDiscountSettings() {
+    if (!percentInput.checkValidity()) {
+      percentInput.reportValidity();
+      return;
+    }
+
+    if (!rupiahInput.checkValidity()) {
+      rupiahInput.reportValidity();
+      return;
+    }
+
+    discountSettings = {
+      mode: discountSelect.value,
+      percent: normalizeLimit(percentInput.value, 100),
+      rupiah: normalizeLimit(
+        rupiahInput.value,
+        Number.MAX_SAFE_INTEGER
+      )
+    };
+
+    GM_setValue(KEYS.discount, discountSettings);
+
+    scan();
+  }
+
+  discountSelect.addEventListener(
+    'change', saveDiscountSettings
+  );
+
+  percentInput.addEventListener(
+    'change', saveDiscountSettings
+  );
+
+  rupiahInput.addEventListener(
+    'change', saveDiscountSettings
+  );
+
+  syncDiscountInputs();
 
   const status = el('div', 'sf-status');
 
-  // Controls for the current product or shop page.
+  // ==========================================
+  // CURRENT PRODUCT / SHOP CONTROLS
+  // ==========================================
 
   const current = el('div', 'sf-current');
 
@@ -595,7 +834,10 @@
 
   const currentSeller = button('Flag this seller', () => {
     const ids = parseURL(location.href);
-    if (ids?.shop) openEditor('seller', ids.shop);
+
+    if (ids?.shop) {
+      openEditor('seller', ids.shop);
+    }
   });
 
   const currentProduct = button('Flag this product', () => {
@@ -633,6 +875,7 @@
   // ==========================================
 
   const details = el('div', 'sf-details');
+
   details.hidden = true;
 
   const addBar = el('div', 'sf-bar');
@@ -643,6 +886,7 @@
   );
 
   const editor = el('div');
+
   editor.hidden = true;
 
   const editorTitle = el('strong');
@@ -711,10 +955,10 @@
     editorBar
   );
 
-	function openEditor(type, id = null, name = '') {
-	  setCollapsed(false);
+  function openEditor(type, id = null, name = '') {
+    setCollapsed(false);
 
-	  editing = { type, id };
+    editing = { type, id };
 
     const entry = id ? getEntry(type, id) : null;
 
@@ -731,6 +975,7 @@
       : 'Product URL or SHOP_ID.ITEM_ID';
 
     nameInput.value = entry?.name || name;
+
     nameInput.placeholder = type === 'seller'
       ? 'Seller name'
       : 'Product name';
@@ -760,6 +1005,7 @@
   // ==========================================
 
   const searchInput = el('input');
+
   searchInput.placeholder = 'Search saved flags...';
   searchInput.style.marginTop = '10px';
 
@@ -793,7 +1039,8 @@
       );
 
       title.style.color = type === 'seller'
-        ? CONFIG.sellerColor : CONFIG.productColor;
+        ? CONFIG.sellerColor
+        : CONFIG.productColor;
 
       list.append(title);
 
@@ -823,7 +1070,8 @@
         const name = el(
           'strong',
           '',
-          entry.name || `${type === 'seller' ? 'Shop' : 'Product'} ${id}`
+          entry.name ||
+            `${type === 'seller' ? 'Shop' : 'Product'} ${id}`
         );
 
         const link = el('a', '', `ID: ${id}`);
@@ -877,9 +1125,11 @@
   // ==========================================
 
   const backupBar = el('div', 'sf-bar');
+
   backupBar.style.marginTop = '10px';
 
   const fileInput = el('input');
+
   fileInput.type = 'file';
   fileInput.accept = '.json,application/json';
   fileInput.hidden = true;
@@ -904,10 +1154,12 @@
       const url = URL.createObjectURL(blob);
 
       const a = el('a');
+
       a.href = url;
       a.download = 'shopee-personal-filter-v2.json';
 
       document.body.append(a);
+
       a.click();
       a.remove();
 
@@ -1020,6 +1272,9 @@
     bar,
     sellerRow,
     productRow,
+    discountRow,
+    discountLimits,
+    discountHelp,
     status,
     current,
     details
@@ -1045,7 +1300,7 @@
     node.hidden = !visible;
   }
 
-  function addControl(card, ids) {
+  function addControl(card, ids, discount, markDiscount) {
     let ctl = card.querySelector(
       ':scope > .sf-card-control'
     );
@@ -1075,9 +1330,20 @@
         'div', 'sf-note sf-product-note'
       );
 
+      const discountNote = el(
+        'div', 'sf-note sf-discount-note'
+      );
+
+      discountNote.hidden = true;
+
       buttons.append(sellerButton, productButton);
 
-      ctl.append(buttons, sellerNote, productNote);
+      ctl.append(
+        buttons,
+        sellerNote,
+        productNote,
+        discountNote
+      );
 
       ctl.addEventListener('click', e => {
         e.stopPropagation();
@@ -1133,6 +1399,19 @@
       Boolean(product && productMode === 'mark'),
       'Product flagged'
     );
+
+    const discountNote = ctl.querySelector(
+      '.sf-discount-note'
+    );
+
+    setText(
+      discountNote,
+      markDiscount && discount
+        ? `Discount exceeds limit: ${Number(discount.percent.toFixed(2))}% (${rupiahText(discount.amount)})`
+        : ''
+    );
+
+    discountNote.hidden = !markDiscount;
   }
 
   // ==========================================
@@ -1147,6 +1426,7 @@
     let total = 0;
     let sellerMatches = 0;
     let productMatches = 0;
+    let discountMatches = 0;
     let hidden = 0;
     let marked = 0;
 
@@ -1154,14 +1434,26 @@
       const ids = getCardIDs(card);
 
       const seller = ids
-        ? getEntry('seller', ids.shop) : null;
+        ? getEntry('seller', ids.shop)
+        : null;
 
       const product = ids
-        ? getEntry('product', ids.key) : null;
+        ? getEntry('product', ids.key)
+        : null;
+
+      const discount = ids && discountSettings.mode !== 'off'
+        ? getCardDiscount(card)
+        : null;
+
+      const overLimit = discountExceeds(discount);
+
+      const markDiscount =
+        overLimit && discountSettings.mode === 'mark';
 
       const hideCard = Boolean(
         (seller && sellerMode === 'hide') ||
-        (product && productMode === 'hide')
+        (product && productMode === 'hide') ||
+        (overLimit && discountSettings.mode === 'hide')
       );
 
       const markSeller = Boolean(
@@ -1172,7 +1464,9 @@
         product && productMode === 'mark'
       );
 
-      card.classList.toggle('sf-card', Boolean(ids));
+      card.classList.toggle(
+        'sf-card', Boolean(ids)
+      );
 
       card.classList.toggle(
         'sf-marked-seller', markSeller
@@ -1182,7 +1476,13 @@
         'sf-marked-product', markProduct
       );
 
-      card.classList.toggle('sf-hidden', hideCard);
+      card.classList.toggle(
+        'sf-marked-discount', markDiscount
+      );
+
+      card.classList.toggle(
+        'sf-hidden', hideCard
+      );
 
       if (!ids) {
         card.querySelector(
@@ -1196,14 +1496,17 @@
 
       if (seller) sellerMatches++;
       if (product) productMatches++;
+      if (overLimit) discountMatches++;
 
       if (hideCard) {
         hidden++;
-      } else if (markSeller || markProduct) {
+      } else if (
+        markSeller || markProduct || markDiscount
+      ) {
         marked++;
       }
 
-      addControl(card, ids);
+      addControl(card, ids, discount, markDiscount);
     }
 
     setText(
@@ -1211,7 +1514,8 @@
       `${Object.keys(sellers).length} saved sellers · ` +
       `${Object.keys(products).length} saved products\n` +
       `${total} detected cards · ${marked} marked · ${hidden} hidden\n` +
-      `${sellerMatches} seller matches · ${productMatches} product matches`
+      `${sellerMatches} seller matches · ${productMatches} product matches\n` +
+      `${discountMatches} discount matches${discountSettings.mode === 'off' ? ' (off)' : ''}`
     );
 
     // Update controls on product and shop pages.
@@ -1219,10 +1523,12 @@
     const ids = parseURL(location.href);
 
     const seller = ids
-      ? getEntry('seller', ids.shop) : null;
+      ? getEntry('seller', ids.shop)
+      : null;
 
     const product = ids
-      ? getEntry('product', ids.key) : null;
+      ? getEntry('product', ids.key)
+      : null;
 
     current.hidden = !ids?.shop;
     currentProduct.hidden = !ids?.key;
@@ -1269,6 +1575,7 @@
     document.documentElement,
     {
       childList: true,
+      characterData: true,
       subtree: true,
       attributes: true,
       attributeFilter: ['href']
@@ -1332,6 +1639,18 @@
       productMode = value;
       productSelect.value = value;
 
+      scan();
+    }
+  );
+
+  GM_addValueChangeListener(
+    KEYS.discount,
+    (_key, _old, _value, remote) => {
+      if (!remote) return;
+
+      discountSettings = readDiscountSettings();
+
+      syncDiscountInputs();
       scan();
     }
   );
